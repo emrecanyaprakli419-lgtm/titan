@@ -63,8 +63,9 @@ local function isAuthorized(player: Player): boolean
 end
 
 local function updateParticipantAttribute(player: Player)
-    player:SetAttribute(PLAYER_TEST_ATTRIBUTE, testModeEnabled() and isAuthorized(player))
-    if player:GetAttribute(PLAYER_OPT_IN_ATTRIBUTE) == nil then
+    local enabled = testModeEnabled()
+    player:SetAttribute(PLAYER_TEST_ATTRIBUTE, enabled and isAuthorized(player))
+    if not enabled or player:GetAttribute(PLAYER_OPT_IN_ATTRIBUTE) == nil then
         player:SetAttribute(PLAYER_OPT_IN_ATTRIBUTE, false)
     end
 end
@@ -270,11 +271,11 @@ local function snapAndAttackNpc(player: Player, target: any): (boolean, string)
 end
 
 local function setPlayerOptIn(player: Player, requestedValue: any): (boolean, string)
-    if not testModeEnabled() then
-        return false, "PvP test mode is disabled."
-    end
     if typeof(requestedValue) ~= "boolean" then
         return false, "Opt-in value must be boolean."
+    end
+    if requestedValue and not testModeEnabled() then
+        return false, "PvP test mode is disabled."
     end
 
     player:SetAttribute(PLAYER_OPT_IN_ATTRIBUTE, requestedValue)
