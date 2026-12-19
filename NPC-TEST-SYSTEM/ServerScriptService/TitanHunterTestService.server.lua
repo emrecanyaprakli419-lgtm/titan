@@ -49,6 +49,7 @@ end
 
 local lastActionAt: {[number]: number} = {}
 local lastRequestAt: {[number]: number} = {}
+local lastOptInChangeAt: {[number]: number} = {}
 
 local function testModeEnabled(): boolean
     -- Fail closed outside Studio and private/reserved servers, even if an attribute is set by mistake.
@@ -281,6 +282,14 @@ local function setPlayerOptIn(player: Player, requestedValue: any): (boolean, st
     if requestedValue and not testModeEnabled() then
         return false, "PvP test mode is disabled."
     end
+    if requestedValue then
+        local now = os.clock()
+        local previous = lastOptInChangeAt[player.UserId] or 0
+        if now - previous < 0.5 then
+            return false, "Opt-in changes are rate-limited."
+        end
+        lastOptInChangeAt[player.UserId] = now
+    end
 
     player:SetAttribute(PLAYER_OPT_IN_ATTRIBUTE, requestedValue)
     return true, requestedValue
@@ -417,6 +426,7 @@ end
 Players.PlayerRemoving:Connect(function(player)
     lastActionAt[player.UserId] = nil
     lastRequestAt[player.UserId] = nil
+    lastOptInChangeAt[player.UserId] = nil
 end)
 
 print("[TitanHunter] Test service v3 ready. NPC testing and opt-in PvP testing are server-authoritative.")
