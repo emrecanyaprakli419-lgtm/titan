@@ -48,11 +48,15 @@ For server-authorised snap-and-hit:
 
 The test tag is deliberately separate from the ordinary `Titan` monitor tag. A model tagged only `Titan` is monitor-only and cannot receive test damage.
 
-## Player test roster
+## Consent-based player test roster
 
-The player tab lists only players whose server-side `TH_TestParticipant` attribute is true. The server sets that attribute for the experience owner / UserIds in `TESTER_USER_IDS` while test mode is enabled.
+1. Enable the server test mode in a private Studio/test server.
+2. Each player who agrees to be a test target enables **Allow other authorised testers to test-hit me** in the Players tab.
+3. Only opted-in players appear in the target dropdown.
+4. Only the experience creator / a UserId in `TESTER_USER_IDS` can use **Snap behind + test hit** or the automatic player test toggle.
+5. The target can disable opt-in at any time. The server checks opt-in before repositioning and again before applying damage. Disabling the global test mode clears all opt-ins.
 
-Player entries support information display and local camera focus only. The client does not teleport to, attack, or automate combat against player characters. The server rejects player characters as NPC targets.
+The server-side opt-in attribute is `TH_PvPTestOptIn`. Player test actions use an isolated `Humanoid:TakeDamage(10)` test hit; they are not connected to the production weapon / combat pipeline. A player character is still rejected as an NPC target.
 
 ## Performance changes
 
@@ -69,8 +73,9 @@ Player entries support information display and local camera focus only. The clie
 - Auto snap-and-hit works only for models tagged `TitanHunterTestNPC`.
 - The client sends a target model only. The server validates authorisation, test-mode state, target tag, Humanoid, nape hitbox, distance, obstruction, cooldown, and post-snap line of sight.
 - The server computes the snap destination from the NPC's server-side nape and pivot. Client-supplied positions are never accepted.
-- The server applies test damage only to the tagged NPC Humanoid.
-- Keep the test mode disabled in public gameplay. Use a private Studio/test server and a small tester allowlist.
+- The server applies 35 test damage only to the tagged NPC Humanoid.
+- Player test hits are a separate path and require the target's explicit `TH_PvPTestOptIn` attribute plus an authorised tester. The player test damage is 10 per accepted hit.
+- Keep the test mode disabled in public gameplay. Use a private Studio/test server and a small tester allowlist. Player test mode is opt-in and the target may revoke it at any time.
 - The client and server files received static review only; they have not been executed in your Roblox place. Validate the tag names, hitbox placement, collision setup, and Fluent UI behaviour in Studio before using them.
 
 ## Known integration point
