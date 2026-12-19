@@ -96,7 +96,6 @@ local searchQuery = ""
 local selectedModel = nil
 local nextSessionId = 0
 local nextAlertAt = 0
-local lastTelemetryUpdate = 0
 
 local records = {}
 local recordsByModel = {}
@@ -105,7 +104,6 @@ local metadataCache = setmetatable({}, { __mode = "k" })
 local visuals = {}
 local connections = {}
 
-local playerGui = LocalPlayer:WaitForChild("PlayerGui")
 local visualFolder = Instance.new("Folder")
 visualFolder.Name = "TitanHunter_LocalNPCVisuals"
 visualFolder.Parent = Workspace
@@ -183,6 +181,7 @@ end
 
 local function getMetadata(model)
     local cached = metadataCache[model]
+    local now = os.clock()
     if cached then
         local rootValid = cached.Root
             and cached.Root.Parent
@@ -190,7 +189,8 @@ local function getMetadata(model)
         local humanoidValid = cached.Humanoid
             and cached.Humanoid.Parent
             and cached.Humanoid:IsDescendantOf(model)
-        if rootValid and humanoidValid then
+        local cacheFresh = now - (cached.ResolvedAt or 0) < 3
+        if rootValid and humanoidValid and cacheFresh then
             return cached
         end
     end
@@ -199,6 +199,7 @@ local function getMetadata(model)
         Humanoid = findHumanoid(model),
         Root = findRoot(model),
         Nape = findNape(model),
+        ResolvedAt = now,
     }
     metadataCache[model] = metadata
     return metadata
@@ -664,11 +665,15 @@ local function scanNow()
             end
         end
 
-        table.sort(nextRecords, compareRecords)
+        -- Cap by proximity first so a different UI sort mode never drops nearby NPCs.
+        table.sort(nextRecords, function(a, b)
+            return a.Distance < b.Distance
+        end)
         while #nextRecords > CONFIG.MaxTrackedNPCs do
             local removed = table.remove(nextRecords)
             nextByModel[removed.Model] = nil
         end
+        table.sort(nextRecords, compareRecords)
 
         records = nextRecords
         recordsByModel = nextByModel
