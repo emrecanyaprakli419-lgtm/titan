@@ -1200,6 +1200,7 @@ Window:SelectTab(1)
 notify("Titan Hunter v" .. VERSION, "Optimised registry loaded. Player targets are observation-only.")
 
 local nextScanAt = 0
+local nextReconcileAt = 0
 local nextSortAt = 0
 local nextMetricAt = 0
 local nextVisualAt = 0
@@ -1213,6 +1214,18 @@ scanRequested = true
 task.spawn(function()
     while alive do
         local now = os.clock()
+
+        -- Low-frequency reconciliation catches tagged models reparented back into Workspace
+        -- without adding another expensive GetTagged pass to every registry refresh.
+        if now >= nextReconcileAt then
+            for _, instance in ipairs(CollectionService:GetTagged(MONITOR_TAG)) do
+                addCandidate(instance)
+            end
+            for _, instance in ipairs(CollectionService:GetTagged(TEST_NPC_TAG)) do
+                addCandidate(instance)
+            end
+            nextReconcileAt = now + 20
+        end
 
         if scanRequested or (CONFIG.AutoRefresh and now >= nextScanAt) then
             scanRequested = false
