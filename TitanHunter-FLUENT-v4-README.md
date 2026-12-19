@@ -33,7 +33,7 @@ A normal Roblox LocalScript does not support this bootstrap. For a standard Stud
    workspace:SetAttribute("TitanHunterTestMode", false)
    ```
 
-The service also accepts the same attribute on `game`, but setting it on `Workspace` is the documented setup.
+The service also accepts the same attribute on `game`, but setting it on `Workspace` is the documented setup. The server additionally fails closed unless it is running in Studio or a Roblox private/reserved server; setting the attribute in a public server does not enable the test actions.
 
 ## NPC contract
 
