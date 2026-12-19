@@ -102,6 +102,7 @@ local maxSnapDistance = 120
 local searchQuery = ""
 local selectedModel = nil
 local selectedPlayer = nil
+local nextAutoPlayerActionAt = 0
 local modelSessionIds = setmetatable({}, { __mode = "k" })
 local nextModelSessionId = 0
 
@@ -1205,7 +1206,6 @@ local nextVisualAt = 0
 local nextUiAt = 0
 local nextPlayerRosterAt = 0
 local nextAutoActionAt = 0
-local nextAutoPlayerActionAt = 0
 local lastTargetLabels = ""
 local lastPlayerLabels = ""
 
