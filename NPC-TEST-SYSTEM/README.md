@@ -1,0 +1,3 @@
+# Titan Hunter NPC Test System
+
+This package is a normal Roblox Studio implementation. It targets only server-tagged NPCs (`TitanHunterTestNPC`). It requires a server Script for authorization and validated nape test damage, a server ModuleScript for NPC attack telegraphs, and a LocalScript for client controls. It is not a loadstring/executor script. See the accompanying local release files for the complete implementation.
