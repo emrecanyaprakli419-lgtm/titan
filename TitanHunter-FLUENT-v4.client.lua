@@ -1,8 +1,8 @@
 --!nocheck
 -- Titan Hunter Fluent v4.0
--- Optimised NPC registry + opt-in player test roster.
--- Automatic snap-and-hit is server-authorised and restricted to TitanHunterTestNPC.
--- Player characters are observation-only: no player teleport, attack, or combat automation.
+-- Optimised NPC registry + consent-based player test roster.
+-- NPC snap-and-hit is restricted to TitanHunterTestNPC.
+-- Player snap-and-hit requires target opt-in plus an authorised server test operator.
 
 local Players = game:GetService("Players")
 local CollectionService = game:GetService("CollectionService")
@@ -82,6 +82,8 @@ local CONFIG = {
     SortMode = "Nearest",
     AutoSnapAttack = false,
     AutoActionInterval = 2,
+    AutoPlayerSnapAttack = false,
+    PlayerAutoActionInterval = 2.2,
 }
 
 local alive = true
@@ -563,7 +565,7 @@ local function getPlayerRecords()
     local labelMap = {}
 
     for _, player in ipairs(Players:GetPlayers()) do
-        if player ~= LocalPlayer and player:GetAttribute("TH_TestParticipant") == true then
+        if player ~= LocalPlayer and player:GetAttribute("TH_PvPTestOptIn") == true then
             local character = player.Character
             local humanoid = character and character:FindFirstChildOfClass("Humanoid")
             local root = character and character:FindFirstChild("HumanoidRootPart")
@@ -583,8 +585,8 @@ end
 local function getSelectedPlayerText()
     local player = selectedPlayer
     if not player or player.Parent ~= Players
-        or player:GetAttribute("TH_TestParticipant") ~= true then
-        return "No opted-in test participant selected.\nOnly server-authorised test participants appear here."
+        or player:GetAttribute("TH_PvPTestOptIn") ~= true then
+        return "No opted-in PvP test participant selected.\nPlayers appear only while their own PvP test opt-in is enabled."
     end
 
     local character = player.Character
@@ -595,7 +597,7 @@ local function getSelectedPlayerText()
         and (root.Position - localRoot.Position).Magnitude or math.huge
 
     return table.concat({
-        "PLAYER TEST PARTICIPANT",
+        "OPTED-IN PvP TEST PARTICIPANT",
         "Display: " .. player.DisplayName,
         "Username: @" .. player.Name,
         "UserId: " .. tostring(player.UserId),
@@ -603,7 +605,7 @@ local function getSelectedPlayerText()
         humanoid and string.format("Health: %.0f / %.0f", humanoid.Health, humanoid.MaxHealth) or "Health: unavailable",
         "Distance: " .. (distance < math.huge and string.format("%.1f studs", distance) or "unknown"),
         "",
-        "Observation only. Player teleport and auto-attack are disabled.",
+        "Test actions require target opt-in, an authorised operator, and server test mode.",
     }, "\n")
 end
 
@@ -766,6 +768,28 @@ local function callTestService(action, target)
     return false
 end
 
+local function setOwnPlayerTestOptIn(enabled)
+    local remote = game:GetService("ReplicatedStorage"):FindFirstChild(REMOTE_NAME)
+    if not remote or not remote:IsA("RemoteFunction") then
+        notify("Test service unavailable", "Install TitanHunterTestService.server.lua first.")
+        return false
+    end
+    if enabled and not serverEnabled then
+        notify("PvP test disabled", "The experience owner must enable TitanHunterTestMode in the private test server.")
+        return false
+    end
+
+    local ok, accepted, message = pcall(function()
+        return remote:InvokeServer("SetPlayerOptIn", enabled == true)
+    end)
+    if not ok or not accepted then
+        notify("Opt-in update rejected", tostring(message or accepted or "Server request failed."))
+        return false
+    end
+    notify("PvP test opt-in", tostring(message))
+    return true
+end
+
 local function snapAndHitSelected()
     local record = getSelectedRecord()
     if not record then
@@ -777,6 +801,16 @@ local function snapAndHitSelected()
         return
     end
     callTestService("SnapAndAttack", record.Model)
+end
+
+local function snapAndHitSelectedPlayer()
+    local player = selectedPlayer
+    if not player or player.Parent ~= Players
+        or player:GetAttribute("TH_PvPTestOptIn") ~= true then
+        notify("PvP test blocked", "Select a player who has enabled PvP test opt-in.")
+        return
+    end
+    callTestService("SnapAndHitPlayer", player)
 end
 
 -- Seed the registry once. Future additions/removals are handled by tag signals.
@@ -943,8 +977,8 @@ Tabs.NPCs:AddToggle("TitanHunterV4AutoSnap", {
 })
 
 Tabs.Players:AddParagraph({
-    Title = "Test participant access",
-    Content = "Only players whose server attribute TH_TestParticipant is true are listed. Player actions are observation-only.",
+    Title = "Consent-based PvP test",
+    Content = "Only players who enabled their own PvP test opt-in are listed. An authorised operator can test-hit opted-in players while server test mode is enabled.",
 })
 
 playerParagraph = Tabs.Players:AddParagraph({
@@ -952,9 +986,18 @@ playerParagraph = Tabs.Players:AddParagraph({
     Content = "No opted-in test participant selected.",
 })
 
+Tabs.Players:AddToggle("TitanHunterV4OwnOptIn", {
+    Title = "Allow other authorised testers to test-hit me",
+    Description = "Your character appears in their target list only while this is enabled.",
+    Default = LocalPlayer:GetAttribute("TH_PvPTestOptIn") == true,
+    Callback = function(value)
+        setOwnPlayerTestOptIn(value)
+    end,
+})
+
 playerDropdown = Tabs.Players:AddDropdown("TitanHunterV4Player", {
-    Title = "Opted-in test players",
-    Description = "No player attack, teleport, or combat automation is available in this panel.",
+    Title = "Opted-in player targets",
+    Description = "Targets must opt in themselves. The server rechecks opt-in before and after repositioning.",
     Values = {},
     Multi = false,
     Default = nil,
@@ -967,8 +1010,29 @@ end)
 
 Tabs.Players:AddButton({
     Title = "Focus selected participant",
-    Description = "Camera-only observation of the selected test participant.",
+    Description = "Local camera focus.",
     Callback = focusPlayer,
+})
+
+Tabs.Players:AddButton({
+    Title = "Snap behind + test hit",
+    Description = "Server action; selected player must be opted in and operator must be authorised.",
+    Callback = snapAndHitSelectedPlayer,
+})
+
+Tabs.Players:AddToggle("TitanHunterV4AutoPlayer", {
+    Title = "Auto snap + test-hit opted-in player",
+    Description = "Only operates on the selected player while their opt-in remains enabled.",
+    Default = false,
+    Callback = function(value)
+        if value and not serverAuthorized then
+            CONFIG.AutoPlayerSnapAttack = false
+            notify("Test action locked", "Only an authorised tester can run PvP test actions.")
+            return
+        end
+        CONFIG.AutoPlayerSnapAttack = value
+        nextAutoPlayerActionAt = 0
+    end,
 })
 
 Tabs.Players:AddButton({
@@ -1141,6 +1205,7 @@ local nextVisualAt = 0
 local nextUiAt = 0
 local nextPlayerRosterAt = 0
 local nextAutoActionAt = 0
+local nextAutoPlayerActionAt = 0
 local lastTargetLabels = ""
 local lastPlayerLabels = ""
 
@@ -1175,8 +1240,12 @@ task.spawn(function()
             if signature ~= lastPlayerLabels and playerDropdown then
                 lastPlayerLabels = signature
                 playerDropdown:SetValues(labels)
-                if selectedPlayer and selectedPlayer.Parent ~= Players then
+                if selectedPlayer and (
+                    selectedPlayer.Parent ~= Players
+                    or selectedPlayer:GetAttribute("TH_PvPTestOptIn") ~= true
+                ) then
                     selectedPlayer = nil
+                    playerDropdown:SetValue(nil)
                 end
             end
             nextPlayerRosterAt = now + 1.5
@@ -1227,6 +1296,16 @@ task.spawn(function()
             else
                 nextAutoActionAt = now + 0.5
             end
+        end
+
+        if CONFIG.AutoPlayerSnapAttack and serverAuthorized and selectedPlayer
+            and selectedPlayer.Parent == Players
+            and selectedPlayer:GetAttribute("TH_PvPTestOptIn") == true
+            and now >= nextAutoPlayerActionAt then
+            nextAutoPlayerActionAt = now + CONFIG.PlayerAutoActionInterval
+            task.spawn(function()
+                callTestService("SnapAndHitPlayer", selectedPlayer)
+            end)
         end
 
         task.wait(0.15)
