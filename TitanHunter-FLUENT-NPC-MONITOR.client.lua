@@ -330,6 +330,27 @@ local function isVisibleRecord(record)
     return true
 end
 
+
+local function getNearestRecord()
+    local nearest = nil
+    for _, record in ipairs(records) do
+        if not nearest or record.Distance < nearest.Distance then
+            nearest = record
+        end
+    end
+    return nearest
+end
+
+local function getNearestVisibleRecord()
+    local nearest = nil
+    for _, record in ipairs(records) do
+        if isVisibleRecord(record) and (not nearest or record.Distance < nearest.Distance) then
+            nearest = record
+        end
+    end
+    return nearest
+end
+
 local function formatDistance(distance)
     if distance == math.huge then
         return "unknown"
@@ -509,7 +530,7 @@ end
 
 local function getDashboardText()
     local counts = countStatuses()
-    local nearest = records[1]
+    local nearest = getNearestRecord()
     local selected = getSelectedRecord()
     return table.concat({
         "NPC TITAN OVERVIEW",
@@ -588,9 +609,10 @@ local function maybeNotifyNearby()
     end
     local nearest = nil
     for _, record in ipairs(records) do
-        if record.Status ~= "DEAD" and record.Distance <= CONFIG.AlertDistance then
+        if record.Status ~= "DEAD"
+            and record.Distance <= CONFIG.AlertDistance
+            and (not nearest or record.Distance < nearest.Distance) then
             nearest = record
-            break
         end
     end
     if nearest and os.clock() >= nextAlertAt then
@@ -604,6 +626,14 @@ local function maybeNotifyNearby()
         end)
     end
 end
+
+local Window
+local targetDropdown
+local targetOptionToModel = {}
+local dashboardParagraph
+local selectedParagraph
+local movementParagraph
+local diagnosticsParagraph
 
 local function scanNow()
     local startedAt = os.clock()
@@ -654,8 +684,11 @@ local function scanNow()
             end
         end
 
-        if CONFIG.AutoSelectNearest and (not selectedModel) and visible[1] then
-            selectedModel = visible[1].Model
+        if CONFIG.AutoSelectNearest and (not selectedModel) then
+            local nearestVisible = getNearestVisibleRecord()
+            if nearestVisible then
+                selectedModel = nearestVisible.Model
+            end
         end
 
         local labels = {}
@@ -698,14 +731,6 @@ local function scanNow()
         warn("[TitanHunter] Scan failed: " .. lastError)
     end
 end
-
-local Window
-local targetDropdown
-local targetOptionToModel = {}
-local dashboardParagraph
-local selectedParagraph
-local movementParagraph
-local diagnosticsParagraph
 
 local function resetCamera()
     local camera = Workspace.CurrentCamera
@@ -785,8 +810,9 @@ Tabs.Dashboard:AddButton({
     Title = "Select nearest NPC",
     Description = "Selects the nearest tagged NPC Titan; does not attack it.",
     Callback = function()
-        if records[1] then
-            selectedModel = records[1].Model
+        local nearest = getNearestRecord()
+        if nearest then
+            selectedModel = nearest.Model
             scanRequested = true
         else
             Fluent:Notify({ Title = "Titan Hunter", Content = "No tagged NPC Titan found.", Duration = 3 })
