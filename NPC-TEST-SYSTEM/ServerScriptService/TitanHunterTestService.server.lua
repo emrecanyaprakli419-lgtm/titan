@@ -1,9 +1,9 @@
 --!strict
--- Titan Hunter Test Service v2
+-- Titan Hunter Test Service v3
 -- Install as a Script in ServerScriptService.
--- All movement and damage requests are validated on the server.
--- Combat actions are restricted to explicitly tagged NPC test models.
--- Player characters are NEVER valid damage/teleport targets.
+-- Server-authoritative test actions for tagged NPCs and explicitly opted-in test players.
+-- PvP tests require: server test mode ON, an authorised tester, and target opt-in.
+-- Player characters are never accepted as NPC targets.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -15,16 +15,20 @@ local NPC_TAG = "TitanHunterTestNPC"
 local REMOTE_NAME = "TitanHunterTestRF"
 local TEST_MODE_ATTRIBUTE = "TitanHunterTestMode"
 local PLAYER_TEST_ATTRIBUTE = "TH_TestParticipant"
+local PLAYER_OPT_IN_ATTRIBUTE = "TH_PvPTestOptIn"
 
-local DAMAGE_PER_HIT = 35
+local NPC_DAMAGE_PER_HIT = 35
+local PLAYER_TEST_DAMAGE = 10
 local MAX_NAPE_DISTANCE = 32
 local MAX_SNAP_DISTANCE = 120
+local MAX_PLAYER_SNAP_DISTANCE = 120
+local PLAYER_HIT_RANGE = 12
 local SNAP_STANDOFF = 6
 local SERVER_COOLDOWN = 1.1
 local REQUEST_THROTTLE = 0.2
 local SNAP_BOX_SIZE = Vector3.new(4, 6, 4)
 
--- Add trusted tester UserIds here. The experience creator is always trusted.
+-- Add trusted attacker/tester UserIds here. A user-owned experience creator is authorised automatically.
 local TESTER_USER_IDS: {[number]: boolean} = {
     -- [123456789] = true,
 }
@@ -60,6 +64,9 @@ end
 
 local function updateParticipantAttribute(player: Player)
     player:SetAttribute(PLAYER_TEST_ATTRIBUTE, testModeEnabled() and isAuthorized(player))
+    if player:GetAttribute(PLAYER_OPT_IN_ATTRIBUTE) == nil then
+        player:SetAttribute(PLAYER_OPT_IN_ATTRIBUTE, false)
+    end
 end
 
 for _, player in ipairs(Players:GetPlayers()) do
@@ -80,9 +87,7 @@ end)
 
 local function getLivingCharacter(player: Player): (Model?, Humanoid?, BasePart?)
     local character = player.Character
-    if not character then
-        return nil, nil, nil
-    end
+    if not character then return nil, nil, nil end
 
     local humanoid = character:FindFirstChildOfClass("Humanoid")
     local root = character:FindFirstChild("HumanoidRootPart")
@@ -94,9 +99,7 @@ end
 
 local function getNapeHitbox(target: Model): BasePart?
     local candidate = target:FindFirstChild("NapeHitbox", true)
-    if candidate and candidate:IsA("BasePart") then
-        return candidate
-    end
+    if candidate and candidate:IsA("BasePart") then return candidate end
     return nil
 end
 
@@ -108,7 +111,7 @@ local function validateNpc(target: any): (Model?, Humanoid?, BasePart?, string?)
         return nil, nil, nil, "Target is not in Workspace."
     end
     if Players:GetPlayerFromCharacter(target) then
-        return nil, nil, nil, "Player characters are not valid targets."
+        return nil, nil, nil, "Player characters are not valid NPC targets."
     end
     if not CollectionService:HasTag(target, NPC_TAG) then
         return nil, nil, nil, "Target is not an approved TitanHunterTestNPC."
@@ -130,48 +133,60 @@ local function validateNpc(target: any): (Model?, Humanoid?, BasePart?, string?)
     return target, humanoid, nape, nil
 end
 
-local function hasLineOfSight(character: Model, nape: BasePart, origin: Vector3): boolean
+local function hasLineOfSightToPart(character: Model, targetPart: BasePart): boolean
+    local root = character:FindFirstChild("HumanoidRootPart")
+    if not root or not root:IsA("BasePart") then return false end
+
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances = { character }
     params.IgnoreWater = true
 
-    local result = Workspace:Raycast(origin, nape.Position - origin, params)
-    return result ~= nil and result.Instance == nape
+    local result = Workspace:Raycast(root.Position, targetPart.Position - root.Position, params)
+    return result ~= nil and result.Instance == targetPart
+end
+
+local function hasLineOfSightToCharacter(attackerCharacter: Model, targetCharacter: Model): boolean
+    local attackerRoot = attackerCharacter:FindFirstChild("HumanoidRootPart")
+    local targetRoot = targetCharacter:FindFirstChild("HumanoidRootPart")
+    if not attackerRoot or not attackerRoot:IsA("BasePart")
+        or not targetRoot or not targetRoot:IsA("BasePart") then
+        return false
+    end
+
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = { attackerCharacter }
+    params.IgnoreWater = true
+
+    local result = Workspace:Raycast(attackerRoot.Position, targetRoot.Position - attackerRoot.Position, params)
+    return result ~= nil and result.Instance:IsDescendantOf(targetCharacter)
 end
 
 local function isRequestThrottled(player: Player): boolean
     local now = os.clock()
     local previous = lastRequestAt[player.UserId] or 0
-    if now - previous < REQUEST_THROTTLE then
-        return true
-    end
+    if now - previous < REQUEST_THROTTLE then return true end
     lastRequestAt[player.UserId] = now
     return false
 end
 
-local function isOnCooldown(player: Player): boolean
-    return os.clock() - (lastActionAt[player.UserId] or 0) < SERVER_COOLDOWN
-end
-
-local function applyNapeHit(player: Player, target: any): (boolean, string)
-    if not testModeEnabled() then
-        return false, "TitanHunterTestMode is disabled."
-    end
-    if not isAuthorized(player) then
-        return false, "Not authorized for NPC test automation."
-    end
-    if isRequestThrottled(player) then
-        return false, "Request throttled."
-    end
-    if isOnCooldown(player) then
+local function canPerformAction(player: Player): (boolean, string?)
+    if not testModeEnabled() then return false, "TitanHunterTestMode is disabled." end
+    if not isAuthorized(player) then return false, "Not authorised as a test operator." end
+    if isRequestThrottled(player) then return false, "Request throttled." end
+    if os.clock() - (lastActionAt[player.UserId] or 0) < SERVER_COOLDOWN then
         return false, "Server cooldown."
     end
+    return true, nil
+end
+
+local function attackNpcNape(player: Player, target: any): (boolean, string)
+    local allowed, reason = canPerformAction(player)
+    if not allowed then return false, reason or "Action blocked." end
 
     local character, _, root = getLivingCharacter(player)
-    if not character or not root then
-        return false, "Your character is not ready."
-    end
+    if not character or not root then return false, "Your character is not ready." end
 
     local npc, npcHumanoid, nape, validationError = validateNpc(target)
     if not npc or not npcHumanoid or not nape then
@@ -181,33 +196,21 @@ local function applyNapeHit(player: Player, target: any): (boolean, string)
     if (nape.Position - root.Position).Magnitude > MAX_NAPE_DISTANCE then
         return false, "Nape is out of test range."
     end
-    if not hasLineOfSight(character, nape, root.Position) then
+    if not hasLineOfSightToPart(character, nape) then
         return false, "Nape is obstructed."
     end
 
     lastActionAt[player.UserId] = os.clock()
-    npcHumanoid:TakeDamage(DAMAGE_PER_HIT)
-    return true, ("NPC nape test hit accepted (%d damage)."):format(DAMAGE_PER_HIT)
+    npcHumanoid:TakeDamage(NPC_DAMAGE_PER_HIT)
+    return true, ("NPC nape test hit accepted (%d damage)."):format(NPC_DAMAGE_PER_HIT)
 end
 
-local function snapAndAttack(player: Player, target: any): (boolean, string)
-    if not testModeEnabled() then
-        return false, "TitanHunterTestMode is disabled."
-    end
-    if not isAuthorized(player) then
-        return false, "Not authorized for NPC test automation."
-    end
-    if isRequestThrottled(player) then
-        return false, "Request throttled."
-    end
-    if isOnCooldown(player) then
-        return false, "Server cooldown."
-    end
+local function snapAndAttackNpc(player: Player, target: any): (boolean, string)
+    local allowed, reason = canPerformAction(player)
+    if not allowed then return false, reason or "Action blocked." end
 
     local character, _, root = getLivingCharacter(player)
-    if not character or not root then
-        return false, "Your character is not ready."
-    end
+    if not character or not root then return false, "Your character is not ready." end
 
     local npc, npcHumanoid, nape, validationError = validateNpc(target)
     if not npc or not npcHumanoid or not nape then
@@ -219,8 +222,7 @@ local function snapAndAttack(player: Player, target: any): (boolean, string)
         return false, ("NPC is too far away (%.1f / %d studs)."):format(initialDistance, MAX_SNAP_DISTANCE)
     end
 
-    -- The snap point is derived from the NPC's server-side nape location and pivot.
-    -- It cannot be supplied by the client.
+    -- Destination is computed from server-owned NPC geometry; no client position is accepted.
     local pivot = npc:GetPivot()
     local outward = nape.Position - pivot.Position
     local flatOutward = Vector3.new(outward.X, 0, outward.Z)
@@ -228,9 +230,7 @@ local function snapAndAttack(player: Player, target: any): (boolean, string)
         local look = pivot.LookVector
         flatOutward = Vector3.new(-look.X, 0, -look.Z)
     end
-    if flatOutward.Magnitude < 0.05 then
-        flatOutward = Vector3.new(0, 0, 1)
-    end
+    if flatOutward.Magnitude < 0.05 then flatOutward = Vector3.new(0, 0, 1) end
 
     local destination = nape.Position + flatOutward.Unit * SNAP_STANDOFF + Vector3.new(0, 1.5, 0)
     local destinationCFrame = CFrame.lookAt(destination, nape.Position)
@@ -239,9 +239,7 @@ local function snapAndAttack(player: Player, target: any): (boolean, string)
     overlapParams.FilterType = Enum.RaycastFilterType.Exclude
     overlapParams.FilterDescendantsInstances = { character, npc }
     overlapParams.MaxParts = 12
-
-    local blockers = Workspace:GetPartBoundsInBox(destinationCFrame, SNAP_BOX_SIZE, overlapParams)
-    if #blockers > 0 then
+    if #Workspace:GetPartBoundsInBox(destinationCFrame, SNAP_BOX_SIZE, overlapParams) > 0 then
         return false, "Nape approach point is obstructed; snap cancelled."
     end
 
@@ -249,33 +247,133 @@ local function snapAndAttack(player: Player, target: any): (boolean, string)
     local snapOk, snapError = pcall(function()
         character:PivotTo(destinationCFrame)
     end)
-    if not snapOk then
-        return false, "Server reposition failed: " .. tostring(snapError)
-    end
+    if not snapOk then return false, "Server reposition failed: " .. tostring(snapError) end
 
     RunService.Heartbeat:Wait()
 
-    -- Revalidate the target after the reposition. If anything changed, restore the character.
-    local stillValidNpc, stillValidHumanoid, stillValidNape = validateNpc(target)
+    local validNpc, validHumanoid, validNape = validateNpc(target)
     local newCharacter, _, newRoot = getLivingCharacter(player)
-    if not stillValidNpc or not stillValidHumanoid or not stillValidNape or not newCharacter or not newRoot then
-        if character.Parent then
-            character:PivotTo(originalPivot)
-        end
+    if not validNpc or not validHumanoid or not validNape or not newCharacter or not newRoot then
+        if character.Parent then character:PivotTo(originalPivot) end
         return false, "Target or character changed during test action."
     end
 
-    if (stillValidNape.Position - newRoot.Position).Magnitude > MAX_NAPE_DISTANCE
-        or not hasLineOfSight(newCharacter, stillValidNape, newRoot.Position) then
-        if character.Parent then
-            character:PivotTo(originalPivot)
-        end
+    if (validNape.Position - newRoot.Position).Magnitude > MAX_NAPE_DISTANCE
+        or not hasLineOfSightToPart(newCharacter, validNape) then
+        if character.Parent then character:PivotTo(originalPivot) end
         return false, "Post-snap nape validation failed; original position restored."
     end
 
     lastActionAt[player.UserId] = os.clock()
-    stillValidHumanoid:TakeDamage(DAMAGE_PER_HIT)
-    return true, ("NPC snap-and-hit accepted (%d damage)."):format(DAMAGE_PER_HIT)
+    validHumanoid:TakeDamage(NPC_DAMAGE_PER_HIT)
+    return true, ("NPC snap-and-hit accepted (%d damage)."):format(NPC_DAMAGE_PER_HIT)
+end
+
+local function setPlayerOptIn(player: Player, requestedValue: any): (boolean, string)
+    if not testModeEnabled() then
+        return false, "PvP test mode is disabled."
+    end
+    if typeof(requestedValue) ~= "boolean" then
+        return false, "Opt-in value must be boolean."
+    end
+
+    player:SetAttribute(PLAYER_OPT_IN_ATTRIBUTE, requestedValue)
+    return true, requestedValue
+        and "You opted in to PvP test hits. You can turn this off at any time."
+        or "PvP test opt-in disabled."
+end
+
+local function snapAndHitPlayer(operator: Player, target: any): (boolean, string)
+    local allowed, reason = canPerformAction(operator)
+    if not allowed then return false, reason or "Action blocked." end
+
+    if typeof(target) ~= "Instance" or not target:IsA("Player") then
+        return false, "Target must be a Player."
+    end
+    local targetPlayer = target :: Player
+    if targetPlayer.Parent ~= Players or targetPlayer == operator then
+        return false, "Invalid player test target."
+    end
+    if targetPlayer:GetAttribute(PLAYER_OPT_IN_ATTRIBUTE) ~= true then
+        return false, "Target has not opted in to PvP testing."
+    end
+
+    local attackerCharacter = operator.Character
+    local attackerHumanoid = attackerCharacter and attackerCharacter:FindFirstChildOfClass("Humanoid")
+    local attackerRoot = attackerCharacter and attackerCharacter:FindFirstChild("HumanoidRootPart")
+    if not attackerCharacter or not attackerHumanoid or attackerHumanoid.Health <= 0
+        or not attackerRoot or not attackerRoot:IsA("BasePart") then
+        return false, "Your character is not ready."
+    end
+
+    local targetCharacter = targetPlayer.Character
+    local targetHumanoid = targetCharacter and targetCharacter:FindFirstChildOfClass("Humanoid")
+    local targetRoot = targetCharacter and targetCharacter:FindFirstChild("HumanoidRootPart")
+    if not targetCharacter or not targetHumanoid or targetHumanoid.Health <= 0
+        or not targetRoot or not targetRoot:IsA("BasePart") then
+        return false, "Opted-in player has no living character."
+    end
+
+    local initialDistance = (targetRoot.Position - attackerRoot.Position).Magnitude
+    if initialDistance > MAX_PLAYER_SNAP_DISTANCE then
+        return false, ("Player is too far away (%.1f / %d studs)."):format(initialDistance, MAX_PLAYER_SNAP_DISTANCE)
+    end
+
+    -- Behind the target is derived from the target's replicated facing direction.
+    local backward = -targetRoot.CFrame.LookVector
+    local flatBackward = Vector3.new(backward.X, 0, backward.Z)
+    if flatBackward.Magnitude < 0.05 then flatBackward = Vector3.new(0, 0, 1) end
+    local destination = targetRoot.Position + flatBackward.Unit * SNAP_STANDOFF + Vector3.new(0, 0.5, 0)
+    local destinationCFrame = CFrame.lookAt(destination, targetRoot.Position)
+
+    local overlapParams = OverlapParams.new()
+    overlapParams.FilterType = Enum.RaycastFilterType.Exclude
+    overlapParams.FilterDescendantsInstances = { attackerCharacter, targetCharacter }
+    overlapParams.MaxParts = 12
+    if #Workspace:GetPartBoundsInBox(destinationCFrame, SNAP_BOX_SIZE, overlapParams) > 0 then
+        return false, "Player approach point is obstructed; snap cancelled."
+    end
+
+    local originalPivot = attackerCharacter:GetPivot()
+    local snapOk, snapError = pcall(function()
+        attackerCharacter:PivotTo(destinationCFrame)
+    end)
+    if not snapOk then return false, "Server reposition failed: " .. tostring(snapError) end
+
+    RunService.Heartbeat:Wait()
+
+    local currentTargetCharacter = targetPlayer.Character
+    local currentTargetHumanoid = currentTargetCharacter
+        and currentTargetCharacter:FindFirstChildOfClass("Humanoid")
+    local currentTargetRoot = currentTargetCharacter
+        and currentTargetCharacter:FindFirstChild("HumanoidRootPart")
+    local currentAttackerCharacter = operator.Character
+    local currentAttackerRoot = currentAttackerCharacter
+        and currentAttackerCharacter:FindFirstChild("HumanoidRootPart")
+
+    local targetStillOptedIn = targetPlayer.Parent == Players
+        and targetPlayer:GetAttribute(PLAYER_OPT_IN_ATTRIBUTE) == true
+        and currentTargetCharacter == targetCharacter
+        and currentTargetHumanoid == targetHumanoid
+        and currentTargetRoot == targetRoot
+
+    if not targetStillOptedIn or not currentAttackerCharacter
+        or not currentAttackerRoot or not currentAttackerRoot:IsA("BasePart")
+        or not currentTargetRoot or not currentTargetRoot:IsA("BasePart")
+        or not currentTargetHumanoid or currentTargetHumanoid.Health <= 0 then
+        if attackerCharacter.Parent then attackerCharacter:PivotTo(originalPivot) end
+        return false, "Player opt-in or character changed; original position restored."
+    end
+
+    if (currentTargetRoot.Position - currentAttackerRoot.Position).Magnitude > PLAYER_HIT_RANGE
+        or not hasLineOfSightToCharacter(currentAttackerCharacter, currentTargetCharacter) then
+        if attackerCharacter.Parent then attackerCharacter:PivotTo(originalPivot) end
+        return false, "Post-snap PvP validation failed; original position restored."
+    end
+
+    lastActionAt[operator.UserId] = os.clock()
+    currentTargetHumanoid:TakeDamage(PLAYER_TEST_DAMAGE)
+    return true, ("Opt-in PvP test hit accepted (%d test damage)."):format(PLAYER_TEST_DAMAGE)
 end
 
 remote.OnServerInvoke = function(player: Player, action: any, target: any)
@@ -289,19 +387,23 @@ remote.OnServerInvoke = function(player: Player, action: any, target: any)
             Message = not enabled
                 and "Set Workspace attribute TitanHunterTestMode = true to enable the private test service."
                 or (authorized
-                    and "Authorized NPC test session."
-                    or "Not authorized. Add your UserId to TESTER_USER_IDS."),
+                    and "Authorised test operator."
+                    or "Not authorised. Add your UserId to TESTER_USER_IDS."),
             NpcTag = NPC_TAG,
             MaxNapeDistance = MAX_NAPE_DISTANCE,
             MaxSnapDistance = MAX_SNAP_DISTANCE,
-            PlayerRosterAttribute = PLAYER_TEST_ATTRIBUTE,
+            MaxPlayerSnapDistance = MAX_PLAYER_SNAP_DISTANCE,
+            PlayerRosterAttribute = PLAYER_OPT_IN_ATTRIBUTE,
+            PlayerTestDamage = PLAYER_TEST_DAMAGE,
         }
-    end
-
-    if action == "AttackNape" then
-        return applyNapeHit(player, target)
+    elseif action == "SetPlayerOptIn" then
+        return setPlayerOptIn(player, target)
+    elseif action == "AttackNape" then
+        return attackNpcNape(player, target)
     elseif action == "SnapAndAttack" then
-        return snapAndAttack(player, target)
+        return snapAndAttackNpc(player, target)
+    elseif action == "SnapAndHitPlayer" then
+        return snapAndHitPlayer(player, target)
     end
 
     return false, "Unknown action."
@@ -312,4 +414,4 @@ Players.PlayerRemoving:Connect(function(player)
     lastRequestAt[player.UserId] = nil
 end)
 
-print("[TitanHunter] Test service v2 ready. Test mode must be explicitly enabled; NPCs only.")
+print("[TitanHunter] Test service v3 ready. NPC testing and opt-in PvP testing are server-authoritative.")
