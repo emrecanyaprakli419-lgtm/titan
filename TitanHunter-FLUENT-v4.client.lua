@@ -76,7 +76,6 @@ local CONFIG = {
     AutoSelectNearest = false,
     ESPEnabled = false,
     ESPLabels = true,
-    ESPMode = "Tracked NPCs",
     ESPRange = 900,
     MaxVisuals = 12,
     SortMode = "Nearest",
@@ -113,7 +112,6 @@ local metadataCache = setmetatable({}, { __mode = "k" })
 local visuals = {}
 local connections = {}
 local playerCharacterSet = setmetatable({}, { __mode = "k" })
-local playerLabels = {}
 local playerLabelToObject = {}
 
 local visualFolder = Instance.new("Folder")
@@ -1316,8 +1314,9 @@ task.spawn(function()
             and selectedPlayer:GetAttribute("TH_PvPTestOptIn") == true
             and now >= nextAutoPlayerActionAt then
             nextAutoPlayerActionAt = now + CONFIG.PlayerAutoActionInterval
+            local targetPlayer = selectedPlayer
             task.spawn(function()
-                callTestService("SnapAndHitPlayer", selectedPlayer)
+                callTestService("SnapAndHitPlayer", targetPlayer)
             end)
         end
 
