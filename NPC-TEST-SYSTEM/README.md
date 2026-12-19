@@ -14,10 +14,10 @@ This is a **normal Roblox Studio implementation**, not an executor or loadstring
 2. In `ServerScriptService`, create a **ModuleScript** named `TitanHunterTelegraph` and paste `TitanHunterTelegraph.lua`.
 3. In `StarterPlayer > StarterPlayerScripts`, create a **LocalScript** named `TitanHunter` and paste `TitanHunter.client.lua`.
 4. In Studio, tag each test Titan **Model** with the exact CollectionService tag `TitanHunterTestNPC`.
-5. Add a BasePart named `NapeHitbox` beneath each tagged NPC model. Position it over the nape/neck weak point.
+5. Add a BasePart named `NapeHitbox` beneath each tagged NPC model. Position it over the nape/neck weak point and set `CanQuery = true`.
 6. Play-test from the experience owner account. For group-owned experiences, add approved tester UserIds to `TESTER_USER_IDS` in the server service.
 
-The server creates `ReplicatedStorage.TitanHunterTestRF` automatically. It accepts a hit request only when the caller is authorized, the target is a server-tagged NPC, the player is alive, the nape is within 32 studs, line of sight is clear, and the per-player cooldown has elapsed. The client cannot choose damage or attack a player character.
+The server creates `ReplicatedStorage.TitanHunterTestRF` automatically. It accepts a hit request only when the caller is authorized, the target is a server-tagged NPC, the player is alive, the nape is within 32 studs, an exact nape raycast succeeds, and the per-player cooldown has elapsed. The client cannot choose damage or attack a player character.
 
 ## Connect attack telegraphs to Titan AI
 
@@ -61,4 +61,4 @@ All automation toggles except target selection start OFF so movement or NPC dama
 
 The existing game's ODM controller, production combat pipeline, and Titan AI source were not present in the repository when this package was prepared. This release therefore supplies a secure NPC test path and an explicit attack-telegraph interface; it does **not** claim to drive the existing ODM system or invoke the game's production combat pipeline. Actual ODM targeting/hooks require a deliberate adapter to the experience's real client/server movement modules.
 
-The scripts have not been executed inside the user's Roblox place. Validate them in a private Studio test session before use. Do not tag live gameplay NPCs unless they are intended test targets.
+The scripts have not been executed inside the user's Roblox place. Validate them in a private Studio test session. Do not tag live gameplay NPCs unless they are intended test targets.
