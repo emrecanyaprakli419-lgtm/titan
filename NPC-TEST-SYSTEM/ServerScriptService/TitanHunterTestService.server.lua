@@ -87,6 +87,9 @@ local function validateNpc(target: any): (Model?, Humanoid?, BasePart?, string?)
     if not nape then
         return nil, nil, nil, "NPC is missing a BasePart named NapeHitbox."
     end
+    if not nape.CanQuery then
+        return nil, nil, nil, "NapeHitbox.CanQuery must be enabled for server line-of-sight checks."
+    end
     return target, humanoid, nape, nil
 end
 
@@ -97,8 +100,8 @@ local function hasLineOfSight(character: Model, nape: BasePart, origin: Vector3,
     params.IgnoreWater = true
 
     local result = Workspace:Raycast(origin, destination - origin, params)
-    -- Accept only an unobstructed ray or a direct hit on the actual nape hitbox.
-    return result == nil or result.Instance == nape
+    -- Accept only a direct raycast contact with the actual nape hitbox.
+    return result ~= nil and result.Instance == nape
 end
 
 remote.OnServerInvoke = function(player: Player, action: any, target: any)
