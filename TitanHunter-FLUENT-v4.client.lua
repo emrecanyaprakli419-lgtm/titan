@@ -100,6 +100,8 @@ local maxSnapDistance = 120
 local searchQuery = ""
 local selectedModel = nil
 local selectedPlayer = nil
+local modelSessionIds = setmetatable({}, { __mode = "k" })
+local nextModelSessionId = 0
 
 local candidates = {}
 local records = {}
@@ -232,6 +234,14 @@ local function findNape(model)
     return nil
 end
 
+local function getModelSessionId(model)
+    local id = modelSessionIds[model]
+    if id then return id end
+    nextModelSessionId += 1
+    modelSessionIds[model] = nextModelSessionId
+    return nextModelSessionId
+end
+
 local function validCachedPart(part, model)
     return part ~= nil and part.Parent ~= nil and part:IsDescendantOf(model)
 end
@@ -313,6 +323,7 @@ local function makeRecord(model, localRoot)
 
     return {
         Model = model,
+        SessionId = getModelSessionId(model),
         Name = model.Name,
         Form = getForm(model),
         Status = getStatus(model, humanoid),
@@ -1124,6 +1135,7 @@ Window:SelectTab(1)
 notify("Titan Hunter v" .. VERSION, "Optimised registry loaded. Player targets are observation-only.")
 
 local nextScanAt = 0
+local nextSortAt = 0
 local nextMetricAt = 0
 local nextVisualAt = 0
 local nextUiAt = 0
@@ -1145,7 +1157,10 @@ task.spawn(function()
 
         if now >= nextMetricAt then
             updateDistancesAndHealth()
-            if now - (lastScanAt) > 0.75 then sortRecords() end
+            if now >= nextSortAt then
+                sortRecords()
+                nextSortAt = now + 1.25
+            end
             nextMetricAt = now + 0.5
         end
 
@@ -1176,24 +1191,27 @@ task.spawn(function()
 
             local labels = {}
             local labelToModel = {}
+            local selectedLabel = nil
             for _, record in ipairs(records) do
                 if isVisibleRecord(record) then
-                    local label = string.format("%s  |  %s  |  %.0f studs%s",
+                    local label = string.format("T%03d  |  %s  |  %s%s",
+                        record.SessionId,
                         record.Name,
                         record.Form,
-                        record.Distance,
                         record.IsTestNPC and "  [TEST]" or "")
                     table.insert(labels, label)
                     labelToModel[label] = record.Model
+                    if record.Model == selectedModel then selectedLabel = label end
                 end
             end
             local signature = table.concat(labels, "\n")
             if signature ~= lastTargetLabels and targetDropdown then
                 lastTargetLabels = signature
-                targetLabelToModel = labelToModel
                 targetDropdown:SetValues(labels)
-            else
-                targetLabelToModel = labelToModel
+            end
+            targetLabelToModel = labelToModel
+            if targetDropdown and selectedLabel and targetDropdown.Value ~= selectedLabel then
+                targetDropdown:SetValue(selectedLabel)
             end
 
             nextUiAt = now + 1
