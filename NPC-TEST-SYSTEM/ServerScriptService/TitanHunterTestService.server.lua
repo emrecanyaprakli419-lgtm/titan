@@ -51,6 +51,10 @@ local lastActionAt: {[number]: number} = {}
 local lastRequestAt: {[number]: number} = {}
 
 local function testModeEnabled(): boolean
+    -- Fail closed outside Studio and private/reserved servers, even if an attribute is set by mistake.
+    local privateTestEnvironment = RunService:IsStudio() or game.PrivateServerId ~= ""
+    if not privateTestEnvironment then return false end
+
     return Workspace:GetAttribute(TEST_MODE_ATTRIBUTE) == true
         or game:GetAttribute(TEST_MODE_ATTRIBUTE) == true
 end
