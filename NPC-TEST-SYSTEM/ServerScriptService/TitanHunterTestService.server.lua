@@ -90,14 +90,15 @@ local function validateNpc(target: any): (Model?, Humanoid?, BasePart?, string?)
     return target, humanoid, nape, nil
 end
 
-local function hasLineOfSight(character: Model, target: Model, origin: Vector3, destination: Vector3): boolean
+local function hasLineOfSight(character: Model, nape: BasePart, origin: Vector3, destination: Vector3): boolean
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances = { character }
     params.IgnoreWater = true
 
     local result = Workspace:Raycast(origin, destination - origin, params)
-    return result == nil or result.Instance:IsDescendantOf(target)
+    -- Accept only an unobstructed ray or a direct hit on the actual nape hitbox.
+    return result == nil or result.Instance == nape
 end
 
 remote.OnServerInvoke = function(player: Player, action: any, target: any)
@@ -140,7 +141,7 @@ remote.OnServerInvoke = function(player: Player, action: any, target: any)
     if distance > MAX_NAPE_DISTANCE then
         return false, "Nape is out of test range."
     end
-    if not hasLineOfSight(character, npc, root.Position, nape.Position) then
+    if not hasLineOfSight(character, nape, root.Position, nape.Position) then
         return false, "Nape is obstructed."
     end
 
