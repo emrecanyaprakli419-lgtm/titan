@@ -28,17 +28,54 @@ if not isExperienceOwner and DEVELOPER_USER_IDS[LocalPlayer.UserId] ~= true then
     return
 end
 
--- This is a normal Roblox LocalScript bootstrap; no loadstring or HttpGet.
--- Install a reviewed Fluent ModuleScript named "Fluent" in ReplicatedStorage.
-local fluentModule = ReplicatedStorage:WaitForChild("Fluent", 15)
-if not fluentModule or not fluentModule:IsA("ModuleScript") then
-    warn("[TitanHunter] ReplicatedStorage.Fluent ModuleScript is missing.")
-    return
+-- Fluent bootstrap supports both:
+-- 1) Roblox-native LocalScript: ReplicatedStorage.Fluent ModuleScript.
+-- 2) A permitted development runtime that executes this file with loadstring/HttpGet.
+-- Standard Roblox LocalScripts cannot call loadstring or game:HttpGet.
+local Fluent
+local fluentModule = ReplicatedStorage:FindFirstChild("Fluent")
+
+if fluentModule and fluentModule:IsA("ModuleScript") then
+    local ok, result = pcall(require, fluentModule)
+    if ok then
+        Fluent = result
+    else
+        warn("[TitanHunter] ReplicatedStorage.Fluent failed to require: " .. tostring(result))
+    end
 end
 
-local okFluent, Fluent = pcall(require, fluentModule)
-if not okFluent or type(Fluent) ~= "table" or type(Fluent.CreateWindow) ~= "function" then
-    warn("[TitanHunter] Fluent initialisation failed: " .. tostring(Fluent))
+if not Fluent then
+    local compiler = loadstring
+    if type(compiler) ~= "function" then
+        warn("[TitanHunter] Fluent is not installed. Add a reviewed ModuleScript named 'Fluent' to ReplicatedStorage.")
+        return
+    end
+
+    local fetched, source = pcall(function()
+        return game:HttpGet("https://github.com/dawid-scripts/Fluent/releases/download/1.1.0/main.lua")
+    end)
+    if not fetched or type(source) ~= "string" or #source < 1000 then
+        warn("[TitanHunter] Could not download Fluent 1.1.0: " .. tostring(source))
+        return
+    end
+
+    local chunk, compileError = compiler(source)
+    if not chunk then
+        warn("[TitanHunter] Fluent compile failed: " .. tostring(compileError))
+        return
+    end
+
+    local loaded, result = pcall(chunk)
+    if loaded then
+        Fluent = result
+    else
+        warn("[TitanHunter] Fluent runtime failed: " .. tostring(result))
+        return
+    end
+end
+
+if type(Fluent) ~= "table" or type(Fluent.CreateWindow) ~= "function" then
+    warn("[TitanHunter] Fluent loaded, but CreateWindow is unavailable.")
     return
 end
 
@@ -457,6 +494,11 @@ local Tabs = {
     Settings = Window:AddTab({ Title = "Settings", Icon = "settings" }),
     Diagnostics = Window:AddTab({ Title = "Diagnostics", Icon = "activity" }),
 }
+
+-- Fluent does not guarantee a selected tab on every build; select the first explicitly.
+pcall(function()
+    Window:SelectTab(1)
+end)
 
 local dashboardInfo = Tabs.Dashboard:AddParagraph({ Title = "Live overview", Content = "Initialising..." })
 local selectedInfo = Tabs.Titans:AddParagraph({ Title = "Selected titan", Content = "Select a titan below." })
