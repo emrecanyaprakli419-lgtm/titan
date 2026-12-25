@@ -23,8 +23,19 @@ local DEVELOPER_USER_IDS = {
 }
 local isExperienceOwner = game.CreatorType == Enum.CreatorType.User
     and LocalPlayer.UserId == game.CreatorId
-if not isExperienceOwner and DEVELOPER_USER_IDS[LocalPlayer.UserId] ~= true then
-    warn("[TitanHunter] Developer monitor access denied for this account.")
+
+-- For group-owned experiences, allow the group owner / top-rank developer.
+local isGroupOwner = false
+if game.CreatorType == Enum.CreatorType.Group then
+    local rankOk, rank = pcall(function()
+        return LocalPlayer:GetRankInGroup(game.CreatorId)
+    end)
+    isGroupOwner = rankOk and rank >= 254
+end
+
+if not isExperienceOwner and not isGroupOwner
+    and DEVELOPER_USER_IDS[LocalPlayer.UserId] ~= true then
+    warn("[TitanHunter] Developer monitor access denied. Add this UserId to DEVELOPER_USER_IDS if you are an authorised developer.")
     return
 end
 
