@@ -233,8 +233,7 @@ local ScriptContext = game:GetService("ScriptContext")
 
 local Config = M_Config
 
-type LogLevel = LogLevel
-type LogEntry = LogEntry
+
 
 local Logger = {}
 
@@ -363,8 +362,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = M_Config
 
-type TitanSnapshot = TitanSnapshot
-type TitanClass = TitanClass
+
 
 local GameAdapter = {}
 
@@ -622,7 +620,6 @@ local Config = M_Config
 local Logger = M_Logger
 local GameAdapter = M_GameAdapter
 
-type QAResult = QAResult
 
 local LocalTestRunner = {}
 
@@ -1090,7 +1087,6 @@ local Players = game:GetService("Players")
 
 local GameAdapter = M_GameAdapter
 
-type TitanSnapshot = TitanSnapshot
 
 local NPCInspector = {}
 
@@ -1251,7 +1247,6 @@ local Config = M_Config
 local Logger = M_Logger
 local GameAdapter = M_GameAdapter
 
-type CombatEvent = CombatEvent
 
 local CombatQA = {}
 
@@ -1581,7 +1576,6 @@ local Config = M_Config
 
 local GameAdapter = M_GameAdapter
 
-type VisualLayers = VisualLayers
 
 local VisualDebugger = {}
 
