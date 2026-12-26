@@ -97,6 +97,7 @@ local M_Components
 local M_NPCInspector
 local M_PerformanceMonitor
 local M_CombatQA
+local M_AutoAttack
 local M_EquipmentQA
 local M_MovementInspector
 local M_VisualDebugger
@@ -113,7 +114,7 @@ do
 
 local Config = {}
 
-Config.Version = "2.0.0-client"
+Config.Version = "2.1.0-client"
 Config.FrameworkName = "TitanQA ClientOnly"
 Config.ToggleKey = Enum.KeyCode.F8
 
@@ -423,9 +424,25 @@ end
 
 function GameAdapter.GetTitans(): { Model }
 	local out: { Model } = {}
+	local seen: { [Model]: boolean } = {}
+
+	local function addModel(inst: Instance)
+		local model: Model? = if inst:IsA("Model") then inst else inst:FindFirstAncestorOfClass("Model")
+		if model and model:IsDescendantOf(workspace) and not seen[model] then
+			seen[model] = true
+			table.insert(out, model)
+		end
+	end
+
 	for _, inst in ipairs(CollectionService:GetTagged(Config.GameBaselines.TitanTag)) do
-		if inst:IsA("Model") and inst.Parent ~= nil then
-			table.insert(out, inst)
+		addModel(inst)
+	end
+
+	-- Player transformations may not be registered with the Titan tag.
+	for _, player in ipairs(Players:GetPlayers()) do
+		local character = player.Character
+		if character and character:GetAttribute("PlayerTitan") == true then
+			addModel(character)
 		end
 	end
 	return out
@@ -442,7 +459,14 @@ function GameAdapter.GetVillagers(): { Model }
 end
 
 function GameAdapter.GetTitanRoot(titan: Model): BasePart?
-	return (titan:FindFirstChild("HumanoidRootPart") or titan.PrimaryPart or titan:FindFirstChild("Torso")) :: BasePart?
+	local root = titan:FindFirstChild("HumanoidRootPart", true)
+		or titan.PrimaryPart
+		or titan:FindFirstChild("Torso", true)
+		or titan:FindFirstChild("UpperTorso", true)
+	if root and root:IsA("BasePart") then
+		return root
+	end
+	return titan:FindFirstChildWhichIsA("BasePart", true) :: BasePart?
 end
 
 function GameAdapter.GetNapePart(titan: Model): BasePart?
@@ -1362,6 +1386,273 @@ end
 M_CombatQA = CombatQA
 end
 
+
+-- ===== AutoAttack =====
+do
+-- Authorized development helper. The game server remains authoritative.
+-- This uses only the experience's existing ODMSlash and ODMReload remotes.
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local CollectionService = game:GetService("CollectionService")
+local RunService = game:GetService("RunService")
+
+local localPlayer = Players.LocalPlayer
+local expectedPlaceId = 82502097382164
+local attackInterval = 0.52
+local scanInterval = 0.12
+local reloadRetryDelay = 3
+local moveSet = { "SlashRight", "SlashLeft", "SlashCross", "SlashOverhead", "SlashChop", "SlashCorkscrew" }
+
+local enabled = false
+local slashRemote: RemoteEvent? = nil
+local reloadRemote: RemoteEvent? = nil
+local nextAttackAt = 0
+local nextScanAt = 0
+local nextReloadAt = 0
+local moveIndex = 0
+local pendingReload = false
+local cachedTarget: { model: Model, nape: BasePart, distance: number }? = nil
+local status = "Kapalı"
+
+local function isAuthorizedRuntime(): (boolean, string)
+	if game.PlaceId ~= expectedPlaceId and not RunService:IsStudio() then
+		return false, "PlaceId eşleşmiyor; otomatik saldırı kapatıldı."
+	end
+	if RunService:IsStudio() then
+		return true, "Studio geliştirme oturumu."
+	end
+	local ownedPrivateServer = game.PrivateServerId ~= ""
+		and game.PrivateServerOwnerId == localPlayer.UserId
+	if not ownedPrivateServer then
+		return false, "Yalnızca Studio veya sahibi olduğun private server'da kullanılabilir."
+	end
+	return true, "Sahibi olduğun private server."
+end
+
+local function resolveRemotes(): (boolean, string)
+	local folder = ReplicatedStorage:FindFirstChild("TitanRemotes")
+	if not folder then return false, "ReplicatedStorage.TitanRemotes bulunamadı." end
+	local slash = folder:FindFirstChild("ODMSlash")
+	local reload = folder:FindFirstChild("ODMReload")
+	if not slash or not slash:IsA("RemoteEvent") then return false, "ODMSlash RemoteEvent bulunamadı." end
+	if not reload or not reload:IsA("RemoteEvent") then return false, "ODMReload RemoteEvent bulunamadı." end
+	slashRemote = slash
+	reloadRemote = reload
+	return true, "Oyun RemoteEvent bağlantıları hazır."
+end
+
+local function getCharacterState(): (Model?, Humanoid?, BasePart?)
+	local character = localPlayer.Character
+	if not character or not character.Parent then return nil, nil, nil end
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if not humanoid or humanoid.Health <= 0 or not root or not root:IsA("BasePart") then
+		return nil, nil, nil
+	end
+	return character, humanoid, root
+end
+
+local function getModelFromTaggedInstance(inst: Instance): Model?
+	if inst:IsA("Model") then return inst end
+	return inst:FindFirstAncestorOfClass("Model")
+end
+
+local function getNape(model: Model): BasePart?
+	local part = model:FindFirstChild("Nape") or model:FindFirstChild("Nape", true)
+	if part and part:IsA("BasePart") then return part end
+	return nil
+end
+
+local function getNapeDistance(nape: BasePart, origin: Vector3): number
+	local localPoint = nape.CFrame:PointToObjectSpace(origin)
+	local half = nape.Size * 0.5
+	local clamped = Vector3.new(
+		math.clamp(localPoint.X, -half.X, half.X),
+		math.clamp(localPoint.Y, -half.Y, half.Y),
+		math.clamp(localPoint.Z, -half.Z, half.Z)
+	)
+	return (nape.CFrame:PointToWorldSpace(clamped) - origin).Magnitude
+end
+
+local function getNpcTitans(): { Model }
+	local models: { Model } = {}
+	local seen: { [Model]: boolean } = {}
+	for _, tagged in ipairs(CollectionService:GetTagged("Titan")) do
+		local model = getModelFromTaggedInstance(tagged)
+		if model and model:IsDescendantOf(workspace)
+			and model:GetAttribute("PlayerTitan") ~= true and not seen[model] then
+			seen[model] = true
+			table.insert(models, model)
+		end
+	end
+	return models
+end
+
+local function isValidTarget(model: Model): (boolean, BasePart?)
+	if not model.Parent or not model:IsDescendantOf(workspace)
+		or model:GetAttribute("PlayerTitan") == true
+		or model:GetAttribute("Dead") == true
+		or model:GetAttribute("Invincible") == true
+		or model:GetAttribute("Transforming") == true
+		or model:GetAttribute("InCrystal") == true
+		or model:GetAttribute("Grabbed") == true then
+		return false, nil
+	end
+	local humanoid = model:FindFirstChildOfClass("Humanoid")
+	if humanoid and humanoid.Health <= 0 then return false, nil end
+	local nape = getNape(model)
+	return nape ~= nil, nape
+end
+
+local function findBestTarget(character: Model, root: BasePart): { model: Model, nape: BasePart, distance: number }?
+	local origin = root.Position + root.CFrame.LookVector * 2
+	local baseRange = localPlayer:GetAttribute("Build") == "Ackerman" and 14 or 9.5
+	local velocityBonus = math.min(root.AssemblyLinearVelocity.Magnitude * 0.05, 8)
+	local best: { model: Model, nape: BasePart, distance: number }? = nil
+	for _, model in ipairs(getNpcTitans()) do
+		if model ~= character then
+			local valid, nape = isValidTarget(model)
+			if valid and nape then
+				local distance = getNapeDistance(nape, origin)
+				local scale = tonumber(model:GetAttribute("Scale")) or 1
+				local allowedRange = baseRange + velocityBonus + math.max(scale, 0) * 1.3
+				local torso = model:FindFirstChild("Torso", true)
+				local facingPart = if torso and torso:IsA("BasePart") then torso else nape
+				local direction = origin - nape.Position
+				local wrongSide = direction.Magnitude > 0.01
+					and direction.Unit:Dot(facingPart.CFrame.LookVector) > 0.3
+					and distance > 2.5
+				if distance <= allowedRange and not wrongSide
+					and (not best or distance < best.distance) then
+					best = { model = model, nape = nape, distance = distance }
+				end
+			end
+		end
+	end
+	return best
+end
+
+local function isActionLocked(character: Model): boolean
+	if character:GetAttribute("NoGear") == true
+		or character:GetAttribute("PlayerTitan") == true
+		or character:GetAttribute("Transforming") == true
+		or character:GetAttribute("Sheathed") == true
+		or character:GetAttribute("Grabbed") == true then return true end
+	local serverNow = workspace:GetServerTimeNow()
+	if (tonumber(character:GetAttribute("RoarStunUntil")) or 0) > serverNow then return true end
+	local leftArm = tonumber(character:GetAttribute("Limb_LeftArm")) or 0
+	local rightArm = tonumber(character:GetAttribute("Limb_RightArm")) or 0
+	if leftArm > 0 and rightArm > 0 then return true end
+	local action = character:GetAttribute("Action")
+	local elapsed = serverNow - (tonumber(character:GetAttribute("ActionStart")) or 0)
+	return (action == "Reload" and elapsed < 1.05) or (action == "Refuel" and elapsed < 1.6)
+end
+
+local function requestReload(character: Model): boolean
+	local durability = tonumber(character:GetAttribute("BladeDurability"))
+	if durability == nil or durability > 0 then
+		if durability and durability > 0 then pendingReload = false end
+		return false
+	end
+	if pendingReload and os.clock() - nextReloadAt < reloadRetryDelay then return true end
+	pendingReload = false
+	if reloadRemote and not character:GetAttribute("NoGear") then
+		pendingReload = true
+		nextReloadAt = os.clock()
+		local ok, err = pcall(function() reloadRemote:FireServer() end)
+		status = if ok then "Bıçak yenileme isteği gönderildi; sunucu onayı bekleniyor."
+			else "Yenileme isteği başarısız: " .. tostring(err)
+		if not ok then pendingReload = false end
+	end
+	return true
+end
+
+local AutoAttack = {}
+
+function AutoAttack.IsEnabled(): boolean
+	return enabled
+end
+
+function AutoAttack.GetStatus(): string
+	return status
+end
+
+function AutoAttack.SetEnabled(state: boolean): (boolean, string)
+	if not state then
+		enabled = false
+		cachedTarget = nil
+		pendingReload = false
+		status = "Durduruldu."
+		return true, status
+	end
+	local authorized, reason = isAuthorizedRuntime()
+	if not authorized then
+		enabled = false
+		status = reason
+		return false, status
+	end
+	local remotesOk, remoteMessage = resolveRemotes()
+	if not remotesOk then
+		enabled = false
+		status = remoteMessage
+		return false, status
+	end
+	enabled = true
+	nextAttackAt = 0
+	nextScanAt = 0
+	status = "Aktif; menzilde NPC Titan aranıyor. " .. reason
+	return true, status
+end
+
+function AutoAttack.Update()
+	if not enabled then return end
+	local character, humanoid, root = getCharacterState()
+	if not character or not humanoid or not root then
+		status = "Canlı oyuncu karakteri bekleniyor."
+		cachedTarget = nil
+		return
+	end
+	if isActionLocked(character) then
+		status = "Saldırı kilidi: ekipman, stun veya karakter durumu."
+		return
+	end
+	if requestReload(character) then return end
+	local now = os.clock()
+	if now >= nextScanAt or not cachedTarget
+		or not cachedTarget.model.Parent or not cachedTarget.nape.Parent then
+		cachedTarget = findBestTarget(character, root)
+		nextScanAt = now + scanInterval
+	end
+	local target = cachedTarget
+	if not target then
+		status = "Menzilde uygun NPC Titan yok; Nape mesafesine yaklaş."
+		return
+	end
+	local valid, currentNape = isValidTarget(target.model)
+	if not valid or currentNape ~= target.nape then
+		cachedTarget = nil
+		status = "Hedef artık geçerli değil; yeniden taranıyor."
+		return
+	end
+	if now >= nextAttackAt and slashRemote then
+		moveIndex = moveIndex % #moveSet + 1
+		local moveName = moveSet[moveIndex]
+		local ok, err = pcall(function()
+			slashRemote:FireServer(moveName, target.nape)
+		end)
+		nextAttackAt = now + attackInterval
+		status = if ok
+			then string.format("Saldırı isteği gönderildi: %s | %s | %.1f stud. Hasarı sunucu doğrular.", target.model.Name, moveName, target.distance)
+			else "ODMSlash çağrısı başarısız: " .. tostring(err)
+	else
+		status = string.format("Hedef: %s | Nape: %.1f stud", target.model.Name, target.distance)
+	end
+end
+
+M_AutoAttack = AutoAttack
+end
+
 -- ===== EquipmentQA =====
 do
 --!strict
@@ -1843,6 +2134,7 @@ function VisualDebugger.GetLayers(): VisualLayers
 end
 
 function VisualDebugger.ClearAll()
+	enabled = false
 	for key in pairs(tracked) do
 		clearInstanceVisuals(key)
 	end
@@ -2018,6 +2310,7 @@ export type Context = {
 	visual: any,
 	npc: any,
 	combat: any,
+	autoAttack: any,
 	movement: any,
 	equipment: any,
 	performance: any,
@@ -2082,7 +2375,7 @@ function DashboardApp.Mount(ctx: Context)
 	title.TextSize = 14
 	title.TextColor3 = P.Accent
 	title.TextXAlignment = Enum.TextXAlignment.Left
-	title.Text = string.format("%s  •  v%s  [100%% LOCAL]", Config.FrameworkName, Config.Version)
+	title.Text = string.format("%s  •  v%s  [CLIENT DEV]", Config.FrameworkName, Config.Version)
 	title.TextTruncate = Enum.TextTruncate.AtEnd
 	title.Parent = topbar
 
@@ -2245,6 +2538,18 @@ function DashboardApp.Mount(ctx: Context)
 	local pCombat = pages.combat
 	local combatCard = C.Card(pCombat, "SAVAŞ & HITBOX GÖZLEMİ", 1)
 	local combatOut = C.MonoBox(combatCard, "-")
+	local autoAttackStatus = C.MonoBox(combatCard, ctx.autoAttack.GetStatus())
+	local autoAttackButton: TextButton? = nil
+	autoAttackButton = C.Button(combatCard, "OTOMATİK NPC NAPE SALDIRISI: KAPALI", true, function()
+		local nextState = not ctx.autoAttack.IsEnabled()
+		local ok, message = ctx.autoAttack.SetEnabled(nextState)
+		if autoAttackButton then
+			autoAttackButton.Text = if ctx.autoAttack.IsEnabled() then "OTOMATİK NPC NAPE SALDIRISI: AÇIK" else "OTOMATİK NPC NAPE SALDIRISI: KAPALI"
+		end
+		autoAttackStatus.Text = message
+		autoAttackStatus.TextColor3 = if ok then P.Success else P.Warning
+	end)
+	C.Label(combatCard, "Yalnızca Studio veya sahibi olduğun private server. ODMSlash isteğini kullanır; hasarı sunucu doğrular.", 11, P.TextMuted, false)
 	C.Button(combatCard, "En Yakın Nape Görüş/Mesafe Testi", true, function()
 		local r = ctx.combat.CheckNearestNape()
 		combatOut.Text = r.summary or r.reason or "-"
@@ -2412,6 +2717,7 @@ function DashboardApp.Mount(ctx: Context)
 			end
 			npcListLabel.Text = if #lines > 0 then table.concat(lines, "\n") else "Sahada 'Titan' etiketli NPC yok."
 		elseif activeTab == "combat" then
+			autoAttackStatus.Text = ctx.autoAttack.GetStatus()
 			local evs = ctx.combat.GetEvents(15)
 			local lines: { string } = {}
 			for i = #evs, 1, -1 do
@@ -2486,6 +2792,7 @@ local Logger = M_Logger
 local VisualDebugger = M_VisualDebugger
 local NPCInspector = M_NPCInspector
 local CombatQA = M_CombatQA
+local AutoAttack = M_AutoAttack
 local MovementInspector = M_MovementInspector
 local EquipmentQA = M_EquipmentQA
 local PerformanceMonitor = M_PerformanceMonitor
@@ -2501,22 +2808,36 @@ local app = DashboardApp.Mount({
 	visual = VisualDebugger,
 	npc = NPCInspector,
 	combat = CombatQA,
+	autoAttack = AutoAttack,
 	movement = MovementInspector,
 	equipment = EquipmentQA,
 	performance = PerformanceMonitor,
 })
 
-Logger.Info("BOOT", string.format("%s v%s hazır (100%% Client-Side).", Config.FrameworkName, Config.Version))
+Logger.Info("BOOT", string.format("%s v%s hazır. Görseller istemcide; saldırı istekleri mevcut oyun RemoteEvent'i üzerinden sunucu doğrulamasına gönderilir.", Config.FrameworkName, Config.Version))
 
 -- Panel ve görselleştirme kapalıyken CPU tasarrufu için adaptif örnekleme aralığı
 task.spawn(function()
+	local lastLoopError = ""
 	while true do
-		local active = app.IsOpen() or VisualDebugger.IsEnabled()
+		local active = app.IsOpen() or VisualDebugger.IsEnabled() or AutoAttack.IsEnabled()
 		if active then
-			NPCInspector.Scan()
-			MovementInspector.Update()
-			VisualDebugger.Update()
-			app.Refresh()
+			local ok, err = xpcall(function()
+				NPCInspector.Scan()
+				MovementInspector.Update()
+				VisualDebugger.Update()
+				AutoAttack.Update()
+				app.Refresh()
+			end, debug.traceback)
+			if not ok then
+				local message = tostring(err)
+				if message ~= lastLoopError then
+					Logger.Error("MAIN_LOOP", message)
+					lastLoopError = message
+				end
+			else
+				lastLoopError = ""
+			end
 		end
 		task.wait(if active then Config.Telemetry.SampleInterval else Config.Telemetry.IdleSampleInterval)
 	end
