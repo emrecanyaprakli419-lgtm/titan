@@ -2275,7 +2275,7 @@ do
 --[[
 	DevQA_ClientOnly/UI/DashboardApp.luau
 	%100 Client-Side, 10 sekmeli, mobil uyumlu geliştirici paneli.
-	Sunucuya hiçbir istek göndermez.
+	Arayüz ve görsel katmanlar istemcidedir; otomatik saldırı yalnızca oyunun mevcut RemoteEvent'ine istek gönderir ve sunucu tarafından doğrulanır.
 ]]
 
 local Players = game:GetService("Players")
@@ -2665,7 +2665,7 @@ function DashboardApp.Mount(ctx: Context)
 	local setCard = C.Card(pSet, "AYARLAR & BİLGİ", 1)
 	local autoVisual = false
 	C.Toggle(setCard, "Panel açılınca Visual Debugger otomatik açılsın", autoVisual, function(on) autoVisual = on end)
-	C.Label(setCard, "Mod: %100 Client-Side (Zero Server / Zero Remote)", 11, P.Success, true)
+	C.Label(setCard, "Mod: Client UI + Local Visuals / Server-Validated Combat Requests", 11, P.Success, true)
 	C.Label(setCard, "PC/Studio Kısayol: F8  |  Mobil: Sağ üst QA CLIENT düğmesi", 11, P.TextMuted, false)
 	C.Button(setCard, "Tüm Görsel Katmanları Temizle", false, function() ctx.visual.ClearAll() end)
 
@@ -2781,7 +2781,7 @@ do
 --[[
 	DevQA_ClientOnly/ClientBootstrap.client.luau
 	%100 Client-Side bağımsız başlatıcı.
-	Hiçbir ServerScript, RemoteEvent veya RemoteFunction beklemez/oluşturmaz.
+	Yeni ServerScript veya RemoteEvent oluşturmaz; otomatik saldırı için oyunun mevcut TitanRemotes.ODMSlash ve ODMReload nesnelerini kullanır.
 ]]
 
 
