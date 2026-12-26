@@ -427,7 +427,12 @@ function GameAdapter.GetTitans(): { Model }
 	local seen: { [Model]: boolean } = {}
 
 	local function addModel(inst: Instance)
-		local model: Model? = if inst:IsA("Model") then inst else inst:FindFirstAncestorOfClass("Model")
+		local model: Model?
+		if inst:IsA("Model") then
+			model = inst
+		else
+			model = inst:FindFirstAncestorOfClass("Model") :: Model?
+		end
 		if model and model:IsDescendantOf(workspace) and not seen[model] then
 			seen[model] = true
 			table.insert(out, model)
@@ -1455,12 +1460,14 @@ end
 
 local function getModelFromTaggedInstance(inst: Instance): Model?
 	if inst:IsA("Model") then return inst end
-	return inst:FindFirstAncestorOfClass("Model")
+	return inst:FindFirstAncestorOfClass("Model") :: Model?
 end
 
 local function getNape(model: Model): BasePart?
-	local part = model:FindFirstChild("Nape") or model:FindFirstChild("Nape", true)
-	if part and part:IsA("BasePart") then return part end
+	local direct = model:FindFirstChild("Nape")
+	if direct and direct:IsA("BasePart") then return direct end
+	local descendant = model:FindFirstChild("Nape", true)
+	if descendant and descendant:IsA("BasePart") then return descendant end
 	return nil
 end
 
