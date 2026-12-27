@@ -11,6 +11,10 @@ local ADMIN_USERNAME = "herseyburayakadarmis"
 local cachedAdminUserId: number? = nil
 local lookupAttempted = false
 
+local Admins = {
+	USERS = {},
+}
+
 local function getAdminUserId(): number?
 	if lookupAttempted then
 		return cachedAdminUserId
@@ -24,6 +28,7 @@ local function getAdminUserId(): number?
 
 	if ok and typeof(result) == "number" then
 		cachedAdminUserId = result
+		Admins.USERS[result] = true
 	else
 		warn(("[Admins] Could not resolve admin username %q: %s"):format(
 			ADMIN_USERNAME,
@@ -33,10 +38,6 @@ local function getAdminUserId(): number?
 
 	return cachedAdminUserId
 end
-
-local Admins = {
-	USERS = {},
-}
 
 function Admins.check(player: Player): boolean
 	if RunService:IsStudio() then
